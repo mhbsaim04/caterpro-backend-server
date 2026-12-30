@@ -1,0 +1,344 @@
+[
+  {
+    "id": "grand-royal-banquet",
+    "title": "Grand Royal Banquet Package",
+    "category": "Weddings & Galas",
+    "catererName": "Saffron & Linen Culinary",
+    "catererEmail": "tariq@saffronlinen.com",
+    "catererCity": "Austin, TX",
+    "pricePerGuest": 48,
+    "serviceFee": 350,
+    "minGuests": 80,
+    "maxGuests": 450,
+    "rating": 4.9,
+    "reviewCount": 64,
+    "image": "/images/hero-banquet.jpg",
+    "shortDescription": "Full-service multi-course banquet with live carving station, artisanal grazing, and uniformed hospitality staff.",
+    "description": "Designed for milestone weddings, receptions, and formal galas. Saffron & Linen Culinary delivers seamless banquet execution from passed hors d'oeuvres through late-evening dessert service, complete with fine china, linen napkins, and on-site captains.",
+    "menuSections": [
+      {
+        "title": "Passed Hors d'Oeuvres",
+        "items": [
+          "Smoked Salmon Blini with Crème Fraîche",
+          "Wild Mushroom & Truffle Tartlets",
+          "Charred Lamb Skewer with Mint Gremolata"
+        ]
+      },
+      {
+        "title": "Main Courses & Carving",
+        "items": [
+          "Herb-Crusted Beef Tenderloin with Red Wine Jus",
+          "Pan-Seared Atlantic Salmon with Citrus Beurre Blanc",
+          "Roasted Heirloom Carrots & Garlic Fingerling Potatoes"
+        ]
+      },
+      {
+        "title": "Desserts & Beverages",
+        "items": [
+          "Layered Tiramisu & Pistachio Panna Cotta Shooters",
+          "Artisan Coffee, Tea & Infused Citrus Water Bar"
+        ]
+      }
+    ],
+    "inclusions": [
+      "Uniformed waitstaff & banquet captain",
+      "Porcelain dinnerware, flatware & glassware",
+      "Buffet & carving station setup with copper chafers",
+      "Full venue kitchen & dining cleanup"
+    ],
+    "reviews": [
+      {
+        "id": "rev-1",
+        "author": "Amira & Daniel K.",
+        "eventType": "Wedding Reception (220 Guests)",
+        "rating": 5,
+        "comment": "Every course arrived piping hot and our guests raved about the herb-crusted tenderloin and warm hospitality.",
+        "date": "2026-11-18"
+      },
+      {
+        "id": "rev-2",
+        "author": "Selena Morales",
+        "eventType": "Charity Gala (160 Guests)",
+        "rating": 5,
+        "comment": "Transparent pricing from day one and effortless coordination with our venue coordinator.",
+        "date": "2026-10-04"
+      }
+    ],
+    "status": "active",
+    "featured": true,
+    "images": [
+      "/images/hero-banquet.jpg",
+      "/images/hero-plated.jpg",
+      "/images/pkg-cocktail.jpg"
+    ]
+  },
+  {
+    "id": "executive-summit-plated",
+    "title": "Executive Plated Summit Menu",
+    "category": "Corporate Events",
+    "catererName": "Atelier Kitchen Co.",
+    "catererEmail": "hello@atelierkitchen.com",
+    "catererCity": "Dallas, TX",
+    "pricePerGuest": 36,
+    "serviceFee": 220,
+    "minGuests": 25,
+    "maxGuests": 200,
+    "rating": 4.8,
+    "reviewCount": 41,
+    "image": "/images/hero-plated.jpg",
+    "shortDescription": "Chef-plated three-course corporate lunch or dinner tailored for leadership summits, board meetings, and offsites.",
+    "description": "Refined, punctual, and dietary-inclusive plated dining engineered for corporate schedules. Every plate is clearly labeled for vegan, dairy-free, and gluten-free guests so teams dine smoothly without delays.",
+    "menuSections": [
+      {
+        "title": "First Course",
+        "items": [
+          "Baby Kale & Honeycrisp Salad with Toasted Pepitas",
+          "Roasted Butternut Squash Velouté"
+        ]
+      },
+      {
+        "title": "Plated Entrees",
+        "items": [
+          "Seared Duck Breast or Lemon-Thyme Chicken Supreme",
+          "Wild Mushroom Risotto (Vegan / Gluten-Free Option)",
+          "Charred Broccolini & Whipped Parsnip Purée"
+        ]
+      },
+      {
+        "title": "Finish",
+        "items": [
+          "Dark Chocolate Ganache Tart with Sea Salt",
+          "Cold-Pressed Juices & Espresso Service"
+        ]
+      }
+    ],
+    "inclusions": [
+      "Dedicated corporate event lead",
+      "Individual dietary preference cards",
+      "Zero-disruption synchronized table service",
+      "Itemized corporate invoice after completion"
+    ],
+    "reviews": [
+      {
+        "id": "rev-3",
+        "author": "Marcus Vance",
+        "eventType": "Annual Leadership Offsite (85 Guests)",
+        "rating": 5,
+        "comment": "Prompt service within our tight 50-minute keynote break. Presentation felt like a Michelin dining room.",
+        "date": "2026-11-29"
+      }
+    ],
+    "status": "active",
+    "featured": true,
+    "images": [
+      "/images/hero-plated.jpg",
+      "/images/pkg-corporate.jpg",
+      "/images/hero-banquet.jpg"
+    ]
+  },
+  {
+    "id": "modern-conference-buffet",
+    "title": "Modern Conference & Workshop Spread",
+    "category": "Corporate Events",
+    "catererName": "Saffron & Linen Culinary",
+    "catererEmail": "tariq@saffronlinen.com",
+    "catererCity": "Austin, TX",
+    "pricePerGuest": 29,
+    "serviceFee": 180,
+    "minGuests": 20,
+    "maxGuests": 250,
+    "rating": 4.8,
+    "reviewCount": 52,
+    "image": "/images/pkg-corporate.jpg",
+    "shortDescription": "Energizing seasonal grain bowls, artisan flatbreads, and hot buffet selections built for all-day team events.",
+    "description": "Keep conference attendees energized with balanced, colorful buffet stations featuring locally sourced proteins, warm roasted vegetables, and artisanal bakery pairings.",
+    "menuSections": [
+      {
+        "title": "Build-Your-Own Power Bowls",
+        "items": [
+          "Herb-Grilled Chicken & Chimichurri Steak",
+          "Harissa-Roasted Chickpeas & Farro Pilaf",
+          "Avocado Crema, Pickled Red Onion & Feta"
+        ]
+      },
+      {
+        "title": "Artisan Sides & Sandwiches",
+        "items": [
+          "Caprese & Pesto Focaccia Squares",
+          "Mediterranean Quinoa & Cucumber Salad"
+        ]
+      },
+      {
+        "title": "Afternoon Refreshers",
+        "items": [
+          "Assorted Brioche Pastries & Seasonal Fruit Skewers",
+          "Sparkling Botanical Lemonades & Brewed Tea"
+        ]
+      }
+    ],
+    "inclusions": [
+      "Full buffet risers, chaffers & serving utensils",
+      "Eco-friendly bamboo or ceramic plate upgrade",
+      "Allergen signage on every dish",
+      "Setup 60 minutes prior to service"
+    ],
+    "reviews": [],
+    "status": "active",
+    "featured": true,
+    "images": [
+      "/images/pkg-corporate.jpg",
+      "/images/hero-plated.jpg",
+      "/images/hero-banquet.jpg"
+    ]
+  },
+  {
+    "id": "twilight-cocktail-canapes",
+    "title": "Twilight Cocktail & Canapé Soirée",
+    "category": "Cocktail & Social",
+    "catererName": "Velvet Tray Hospitality",
+    "catererEmail": "events@velvettray.com",
+    "catererCity": "Houston, TX",
+    "pricePerGuest": 34,
+    "serviceFee": 240,
+    "minGuests": 30,
+    "maxGuests": 300,
+    "rating": 4.9,
+    "reviewCount": 37,
+    "image": "/images/pkg-cocktail.jpg",
+    "shortDescription": "Elevated tray-passed bites, curated charcuterie displays, and signature mocktail pairings for networking mixers.",
+    "description": "Crafted for gallery openings, engagement parties, and evening VIP receptions where guests mingle freely. Bite-sized culinary craftsmanship paired with crisp presentation.",
+    "menuSections": [
+      {
+        "title": "Tray-Passed Canapés (6 Selections)",
+        "items": [
+          "Seared Tuna Tataki on Crispy Rice Cake",
+          "Whipped Goat Cheese & Fig Crostini",
+          "Mini Beef Wellington with Horseradish Crème",
+          "Spicy Mango & Avocado Crisp (Vegan)"
+        ]
+      },
+      {
+        "title": "Grazing Table",
+        "items": [
+          "Artisanal Aged Cheeses, Honeycomb & Marinated Olives",
+          "Lavash Crackers, Grissini & Seasonal Grapes"
+        ]
+      },
+      {
+        "title": "Zero-Proof Signature Bar",
+        "items": [
+          "Blood Orange Rosemary Spritz",
+          "Ginger Peach Fizz & Sparkling Mineral Water"
+        ]
+      }
+    ],
+    "inclusions": [
+      "Circulating cocktail servers",
+      "Slate & brass serving trays",
+      "Cocktail napkins & garnish station"
+    ],
+    "reviews": [],
+    "status": "active",
+    "featured": true,
+    "images": [
+      "/images/pkg-cocktail.jpg",
+      "/images/hero-banquet.jpg",
+      "/images/pkg-family.jpg"
+    ]
+  },
+  {
+    "id": "garden-family-celebration",
+    "title": "Garden Harvest Family Feast",
+    "category": "Family Gatherings",
+    "catererName": "Saffron & Linen Culinary",
+    "catererEmail": "tariq@saffronlinen.com",
+    "catererCity": "Austin, TX",
+    "pricePerGuest": 31,
+    "serviceFee": 160,
+    "minGuests": 20,
+    "maxGuests": 140,
+    "rating": 4.7,
+    "reviewCount": 29,
+    "image": "/images/pkg-family.jpg",
+    "shortDescription": "Warm family-style roast platters, crusty sourdough, vibrant Mediterranean salads, and rustic fruit tarts.",
+    "description": "Ideal for anniversaries, graduation parties, backyard celebrations, and warm family gatherings. Generous shared platters invite everyone around the table.",
+    "menuSections": [
+      {
+        "title": "Shared Table Starters",
+        "items": [
+          "Charred Flatbreads with Hummus & Whipped Ricotta",
+          "Heirloom Tomato & Burrata Platter with Basil Oil"
+        ]
+      },
+      {
+        "title": "Family-Style Mains",
+        "items": [
+          "Garlic & Rosemary Roasted Free-Range Chicken",
+          "Slow-Braised Beef Short Ribs with Gremolata",
+          "Lemon Herb Couscous & Grilled Summer Vegetables"
+        ]
+      },
+      {
+        "title": "Sweet Finish",
+        "items": [
+          "Rustic Berry Galettes & Lemon Posset Cups",
+          "Fresh Mint Iced Tea & Citrus Punch"
+        ]
+      }
+    ],
+    "inclusions": [
+      "Serving platters, tongs & family-style bowls",
+      "Setup & post-meal packing of leftovers",
+      "Friendly on-site service attendant"
+    ],
+    "reviews": [],
+    "status": "active",
+    "featured": false,
+    "images": [
+      "/images/pkg-family.jpg",
+      "/images/hero-plated.jpg",
+      "/images/pkg-corporate.jpg"
+    ]
+  },
+  {
+    "id": "intimate-milestone-dinner",
+    "title": "Intimate Chef's Table Experience",
+    "category": "Family Gatherings",
+    "catererName": "Atelier Kitchen Co.",
+    "catererEmail": "hello@atelierkitchen.com",
+    "catererCity": "Dallas, TX",
+    "pricePerGuest": 54,
+    "serviceFee": 280,
+    "minGuests": 12,
+    "maxGuests": 50,
+    "rating": 5,
+    "reviewCount": 19,
+    "image": "/images/hero-plated.jpg",
+    "shortDescription": "Private chef-led four-course tasting menu prepared and plated live at your home or boutique venue.",
+    "description": "Turn private anniversaries or executive dinners into an unforgettable culinary evening with an on-site chef and personalized printed menus.",
+    "menuSections": [
+      {
+        "title": "Four-Course Tasting",
+        "items": [
+          "Amuse-Bouche: Chilled Melon & Basil Gazpacho Shot",
+          "Starter: Seared Scallop with Saffron Corn Purée",
+          "Main: Prime Filet Mignon or Wild Sea Bass",
+          "Dessert: Warm Valrhona Chocolate Fondant"
+        ]
+      }
+    ],
+    "inclusions": [
+      "On-site private chef & sous chef",
+      "Custom printed keepsake menus",
+      "Fine tableware & kitchen spotless guarantee"
+    ],
+    "reviews": [],
+    "status": "active",
+    "featured": false,
+    "images": [
+      "/images/hero-plated.jpg",
+      "/images/pkg-family.jpg",
+      "/images/pkg-corporate.jpg"
+    ]
+  }
+]
