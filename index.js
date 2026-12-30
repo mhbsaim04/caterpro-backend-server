@@ -4,10 +4,13 @@ import cors from "cors";
 import express from "express";
 import { ObjectId } from "mongodb";
 
+import { ensureConfiguredAdmins } from "./admins.js";
+import { isConfiguredAdminEmail } from "./auth.js";
 import { requireAuth, requireRole } from "./auth-middleware.js";
 import { connectToMongoDB, disconnectFromMongoDB, getDb } from "./db.js";
 
 await connectToMongoDB();
+await ensureConfiguredAdmins();
 
 const app = express();
 const frontendOrigin = new URL(
@@ -15,8 +18,34 @@ const frontendOrigin = new URL(
 ).origin;
 const port = Number(process.env.PORT || 5000);
 
-app.use(cors({ origin: frontendOrigin, credentials: true }));
+app.use(
+  cors({
+    origin: frontendOrigin,
+    credentials: true,
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
 app.use(express.json({ limit: "64kb" }));
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function recentMonthBuckets(months = 6) {
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const now = new Date();
+  const buckets = [];
+  for (let i = months - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    buckets.push({
+      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
+      label: monthNames[d.getMonth()],
+      value: 0,
+      bookings: 0,
+    });
+  }
+  return buckets;
+}
 
 function toClient(doc) {
   if (!doc) return doc;
@@ -24,8 +53,49 @@ function toClient(doc) {
   return { id: doc.id ?? String(_id), ...rest };
 }
 
-function isNonEmptyString(value, max = 1000) {
-  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= max;
+function isNonEmptyString(value, max = 1000, min = 1) {
+  return (
+    typeof value === "string" &&
+    value.trim().length >= min &&
+    value.trim().length <= max
+  );
+}
+
+function isValidEmail(value) {
+  return typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function isValidFutureDate(dateStr) {
+  if (typeof dateStr !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+    return false;
+  }
+  const trimmed = dateStr.trim();
+  const [y, m, d] = trimmed.split("-").map(Number);
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  if (
+    parsed.getUTCFullYear() !== y ||
+    parsed.getUTCMonth() + 1 !== m ||
+    parsed.getUTCDate() !== d
+  ) {
+    return false;
+  }
+  // Compare against today in Bangladesh Standard Time (UTC+6)
+  const todayBD = new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+  return trimmed >= todayBD;
+}
+
+async function createNotification({ recipientEmail, title, message, type, bookingId }) {
+  if (!recipientEmail) return;
+  await getDb().collection("notifications").insertOne({
+    id: `NTF-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+    recipientEmail: String(recipientEmail).trim().toLowerCase(),
+    title,
+    message,
+    type,
+    ...(bookingId ? { bookingId } : {}),
+    read: false,
+    createdAt: new Date().toISOString(),
+  });
 }
 
 function bookingVisibility(user) {
@@ -64,9 +134,98 @@ app.get("/api/admin/health", requireAuth, requireRole("admin"), (_request, respo
 
 // --- Packages -----------------------------------------------------------
 
-app.get("/api/packages", async (_request, response) => {
-  const packages = await getDb().collection("packages").find().toArray();
-  response.json({ packages: packages.map(toClient) });
+app.get("/api/packages", async (request, response) => {
+  const {
+    search,
+    category,
+    minPrice,
+    maxPrice,
+    guestRange,
+    sort,
+    page,
+    limit,
+    includeDrafts,
+  } = request.query;
+
+  const filter = {};
+
+  if (includeDrafts !== "true") {
+    filter.status = "active";
+  }
+
+  if (typeof search === "string" && search.trim().length > 0) {
+    const safeRegex = new RegExp(escapeRegex(search.trim().slice(0, 120)), "i");
+    filter.$or = [
+      { title: safeRegex },
+      { catererName: safeRegex },
+      { catererCity: safeRegex },
+    ];
+  }
+
+  if (typeof category === "string" && category.trim() && category.trim() !== "All") {
+    filter.category = category.trim();
+  }
+
+  const priceFilter = {};
+  if (minPrice !== undefined && String(minPrice).trim() !== "") {
+    const min = Number(minPrice);
+    if (Number.isFinite(min) && min >= 0) {
+      priceFilter.$gte = min;
+    }
+  }
+  if (maxPrice !== undefined && String(maxPrice).trim() !== "") {
+    const max = Number(maxPrice);
+    if (Number.isFinite(max) && max >= 0) {
+      priceFilter.$lte = max;
+    }
+  }
+  if (Object.keys(priceFilter).length > 0) {
+    filter.pricePerGuest = priceFilter;
+  }
+
+  if (guestRange === "small") {
+    filter.minGuests = { $lte: 40 };
+  } else if (guestRange === "medium") {
+    filter.maxGuests = { $gte: 50 };
+    filter.minGuests = { $lte: 150 };
+  } else if (guestRange === "large") {
+    filter.maxGuests = { $gte: 150 };
+  }
+
+  let sortStage = { featured: -1, rating: -1, reviewCount: -1 };
+  if (sort === "price-asc") {
+    sortStage = { pricePerGuest: 1, title: 1 };
+  } else if (sort === "price-desc") {
+    sortStage = { pricePerGuest: -1, title: 1 };
+  } else if (sort === "rating") {
+    sortStage = { rating: -1, reviewCount: -1 };
+  }
+
+  const hasPagination = page !== undefined || limit !== undefined;
+  const parsedPage = Math.max(1, Number.parseInt(String(page || "1"), 10) || 1);
+  const parsedLimit = Math.min(
+    100,
+    Math.max(1, Number.parseInt(String(limit || (hasPagination ? "6" : "100")), 10) || 6)
+  );
+  const skip = (parsedPage - 1) * parsedLimit;
+
+  const col = getDb().collection("packages");
+  const [packages, total, totalAvailable] = await Promise.all([
+    col.find(filter).sort(sortStage).skip(skip).limit(parsedLimit).toArray(),
+    col.countDocuments(filter),
+    col.countDocuments({ status: "active" }),
+  ]);
+
+  response.json({
+    packages: packages.map(toClient),
+    pagination: {
+      page: parsedPage,
+      limit: parsedLimit,
+      total,
+      totalAvailable,
+      totalPages: Math.max(1, Math.ceil(total / parsedLimit)),
+    },
+  });
 });
 
 app.get("/api/packages/:id", async (request, response) => {
@@ -96,15 +255,16 @@ function cleanMenuItems(menuItems) {
 
 function isValidPackageBody(body) {
   return (
-    isNonEmptyString(body.title, 120) &&
-    isNonEmptyString(body.category, 80) &&
+    isNonEmptyString(body.title, 120, 3) &&
+    isNonEmptyString(body.category, 80, 2) &&
     Number.isFinite(body.pricePerGuest) && body.pricePerGuest > 0 &&
     Number.isFinite(body.serviceFee) && body.serviceFee >= 0 &&
-    Number.isInteger(body.minGuests) && body.minGuests > 0 &&
+    Number.isInteger(body.minGuests) && body.minGuests >= 1 &&
     Number.isInteger(body.maxGuests) && body.maxGuests >= body.minGuests &&
-    isNonEmptyString(body.shortDescription) &&
-    isNonEmptyString(body.description, 5000) &&
+    isNonEmptyString(body.shortDescription, 500, 10) &&
+    isNonEmptyString(body.description, 5000, 10) &&
     Array.isArray(body.menuItems) &&
+    cleanMenuItems(body.menuItems).length >= 1 &&
     Array.isArray(body.inclusions)
   );
 }
@@ -127,7 +287,10 @@ app.post("/api/packages", requireAuth, requireRole("manager", "admin"), async (r
   } = body;
 
   if (!isValidPackageBody(body)) {
-    return response.status(400).json({ error: "Invalid package details." });
+    return response.status(400).json({
+      error:
+        "Please provide a valid title (3+ chars), category, positive prices, valid guest limits, description (10+ chars), and at least 1 menu item.",
+    });
   }
 
   const categoryDoc = await getDb()
@@ -149,7 +312,9 @@ app.post("/api/packages", requireAuth, requireRole("manager", "admin"), async (r
     category,
     catererName: user.businessName || user.name,
     catererEmail: user.email,
-    catererCity: isNonEmptyString(catererCity, 120) ? catererCity.trim() : "Not specified",
+    catererCity: isNonEmptyString(catererCity, 120)
+      ? catererCity.trim()
+      : (isNonEmptyString(user.address, 120) ? user.address.trim() : "Dhaka, Bangladesh"),
     pricePerGuest,
     serviceFee,
     minGuests,
@@ -197,7 +362,10 @@ app.patch("/api/packages/:id", requireAuth, requireRole("manager", "admin"), asy
   }
 
   if (!isValidPackageBody(body)) {
-    return response.status(400).json({ error: "Invalid package details." });
+    return response.status(400).json({
+      error:
+        "Please provide a valid title (3+ chars), category, positive prices, valid guest limits, description (10+ chars), and at least 1 menu item.",
+    });
   }
 
   const categoryDoc = await getDb()
@@ -295,16 +463,26 @@ app.post("/api/bookings", requireAuth, requireRole("customer"), async (request, 
 
   const pkg = await getDb().collection("packages").findOne({ id: packageId });
   if (!pkg) return response.status(404).json({ error: "Package not found." });
+  if (pkg.status !== "active") {
+    return response.status(400).json({ error: "This catering package is currently unavailable for booking." });
+  }
 
-  if (
-    !isNonEmptyString(eventType, 120) ||
-    !isNonEmptyString(eventDate, 40) ||
-    !isNonEmptyString(eventLocation, 300) ||
-    !Number.isInteger(guestCount) ||
-    guestCount < pkg.minGuests ||
-    guestCount > pkg.maxGuests
-  ) {
-    return response.status(400).json({ error: `Guest count must be between ${pkg.minGuests} and ${pkg.maxGuests}, with valid event details.` });
+  if (!isNonEmptyString(eventType, 120, 2)) {
+    return response.status(400).json({ error: "Please select or enter a valid event type." });
+  }
+  if (!isValidFutureDate(eventDate)) {
+    return response.status(400).json({ error: "Event date must be today or a future date." });
+  }
+  if (!isNonEmptyString(eventLocation, 300, 3)) {
+    return response.status(400).json({ error: "Please enter a complete venue or event location (at least 3 characters)." });
+  }
+  if (!Number.isInteger(guestCount) || guestCount < pkg.minGuests || guestCount > pkg.maxGuests) {
+    return response.status(400).json({
+      error: `Expected guests must be a whole number between ${pkg.minGuests} and ${pkg.maxGuests}.`,
+    });
+  }
+  if (typeof specialRequirements === "string" && specialRequirements.trim().length > 1000) {
+    return response.status(400).json({ error: "Special requirements must be 1000 characters or fewer." });
   }
 
   let id;
@@ -334,6 +512,22 @@ app.post("/api/bookings", requireAuth, requireRole("customer"), async (request, 
   };
 
   const { insertedId } = await getDb().collection("bookings").insertOne(booking);
+  await Promise.all([
+    createNotification({
+      recipientEmail: user.email,
+      title: "Quotation Request Submitted",
+      message: `Your quotation request (${booking.id}) for ${pkg.title} totaling ৳${booking.totalAmount.toLocaleString("en-BD")} has been sent to ${pkg.catererName}.`,
+      type: "quotation",
+      bookingId: booking.id,
+    }),
+    createNotification({
+      recipientEmail: pkg.catererEmail,
+      title: "New Booking Request Received",
+      message: `${user.name} requested ${pkg.title} for ${guestCount} guests on ${booking.eventDate}.`,
+      type: "booking",
+      bookingId: booking.id,
+    }),
+  ]);
   response.status(201).json({ booking: toClient({ ...booking, _id: insertedId }) });
 });
 
@@ -364,6 +558,51 @@ app.patch("/api/bookings/:id/status", requireAuth, async (request, response) => 
   }
 
   await getDb().collection("bookings").updateOne({ id: booking.id }, { $set: { status } });
+
+  const customerNotificationMap = {
+    Confirmed: {
+      title: "Booking Request Accepted",
+      message: `${booking.catererName} accepted your booking ${booking.id} (${booking.packageTitle}). No upfront payment is required.`,
+      type: "accepted",
+    },
+    Rejected: {
+      title: "Booking Request Rejected",
+      message: `${booking.catererName} declined your booking request ${booking.id} (${booking.packageTitle}).`,
+      type: "rejected",
+    },
+    Preparing: {
+      title: "Catering Preparation Started",
+      message: `${booking.catererName} started preparing for your event (${booking.id}).`,
+      type: "status",
+    },
+    "In Progress": {
+      title: "Event Service In Progress",
+      message: `Catering service for ${booking.id} (${booking.packageTitle}) is now in progress.`,
+      type: "status",
+    },
+    Completed: {
+      title: "Event Completed — Payment Unlocked",
+      message: `${booking.catererName} marked ${booking.id} Completed. You can now pay ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} online.`,
+      type: "completed",
+    },
+  };
+
+  if (status === "Cancelled") {
+    await createNotification({
+      recipientEmail: booking.catererEmail,
+      title: "Booking Cancelled",
+      message: `${booking.customerName} cancelled booking ${booking.id} (${booking.packageTitle}).`,
+      type: "cancelled",
+      bookingId: booking.id,
+    });
+  } else if (customerNotificationMap[status]) {
+    await createNotification({
+      recipientEmail: booking.customerEmail,
+      ...customerNotificationMap[status],
+      bookingId: booking.id,
+    });
+  }
+
   response.json({ booking: toClient({ ...booking, status }) });
 });
 
@@ -378,14 +617,35 @@ app.post("/api/bookings/:id/pay", requireAuth, requireRole("customer"), async (r
   }
 
   const { paymentMethod } = request.body ?? {};
+  const allowedPaymentMethods = new Set(["bkash", "nagad", "card", "bank"]);
+  const normalizedMethod =
+    isNonEmptyString(paymentMethod, 60) && allowedPaymentMethods.has(paymentMethod.trim().toLowerCase())
+      ? paymentMethod.trim().toLowerCase()
+      : "bkash";
   const update = {
     status: "Paid",
     paymentStatus: "Paid",
     paidAt: new Date().toISOString(),
-    paymentMethod: isNonEmptyString(paymentMethod, 60) ? paymentMethod.trim() : "card",
+    paymentMethod: normalizedMethod,
     paymentReference: `PAY-${Date.now()}`,
   };
   await getDb().collection("bookings").updateOne({ id: booking.id }, { $set: update });
+  await Promise.all([
+    createNotification({
+      recipientEmail: booking.customerEmail,
+      title: "Payment Successful",
+      message: `Your payment of ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} via ${normalizedMethod.toUpperCase()} for ${booking.id} is confirmed.`,
+      type: "payment",
+      bookingId: booking.id,
+    }),
+    createNotification({
+      recipientEmail: booking.catererEmail,
+      title: "Payment Received",
+      message: `Received ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} from ${booking.customerName} for booking ${booking.id}.`,
+      type: "payment",
+      bookingId: booking.id,
+    }),
+  ]);
   response.json({ booking: toClient({ ...booking, ...update }) });
 });
 
@@ -399,8 +659,8 @@ app.post("/api/bookings/:id/review", requireAuth, requireRole("customer"), async
   if (booking.paymentStatus !== "Paid" || booking.review) {
     return response.status(409).json({ error: "A review can be submitted once, after payment is Paid." });
   }
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5 || !isNonEmptyString(comment)) {
-    return response.status(400).json({ error: "Enter a rating from 1 to 5 and a review comment." });
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5 || !isNonEmptyString(comment, 1000, 5)) {
+    return response.status(400).json({ error: "Enter a rating from 1 to 5 and a review comment (at least 5 characters)." });
   }
 
   const review = {
@@ -438,8 +698,8 @@ app.get("/api/categories", async (_request, response) => {
 
 app.post("/api/categories", requireAuth, requireRole("admin"), async (request, response) => {
   const { name, description, image } = request.body ?? {};
-  if (!isNonEmptyString(name, 80) || !isNonEmptyString(description)) {
-    return response.status(400).json({ error: "Category name and description are required." });
+  if (!isNonEmptyString(name, 80, 2) || !isNonEmptyString(description, 300, 5)) {
+    return response.status(400).json({ error: "Category name (2+ chars) and description (5+ chars) are required." });
   }
   const existing = await getDb().collection("categories").findOne({ name: name.trim() });
   if (existing) return response.status(409).json({ error: "This category already exists." });
@@ -483,8 +743,41 @@ app.delete("/api/categories/:id", requireAuth, requireRole("admin"), async (requ
 // --- Partners & users (admin) -------------------------------------------
 
 app.get("/api/partners", requireAuth, requireRole("admin"), async (_request, response) => {
-  const partners = await getDb().collection("partners").find().toArray();
-  response.json({ partners: partners.map(toClient) });
+  const [managers, allPackages, allBookings] = await Promise.all([
+    getDb().collection("user").find({ role: "manager" }).toArray(),
+    getDb().collection("packages").find().toArray(),
+    getDb().collection("bookings").find().toArray(),
+  ]);
+
+  const partners = managers.map((mgr) => {
+    const email = String(mgr.email || "").toLowerCase();
+    const businessName = mgr.businessName || mgr.name;
+    const packagesCount = allPackages.filter(
+      (p) =>
+        String(p.catererEmail || "").toLowerCase() === email ||
+        (businessName && String(p.catererName || "").toLowerCase() === businessName.toLowerCase())
+    ).length;
+    const completedEvents = allBookings.filter(
+      (b) =>
+        (String(b.catererEmail || "").toLowerCase() === email ||
+          (businessName && String(b.catererName || "").toLowerCase() === businessName.toLowerCase())) &&
+        (b.status === "Completed" || b.status === "Paid")
+    ).length;
+
+    return {
+      id: String(mgr._id),
+      businessName,
+      ownerName: mgr.name,
+      email: mgr.email,
+      city: mgr.address || "Bangladesh",
+      specialty: mgr.businessDescription || "Catering Services",
+      status: mgr.suspended ? "Suspended" : "Approved",
+      packagesCount,
+      completedEvents,
+    };
+  });
+
+  response.json({ partners });
 });
 
 app.patch("/api/partners/:id/status", requireAuth, requireRole("admin"), async (request, response) => {
@@ -492,13 +785,30 @@ app.patch("/api/partners/:id/status", requireAuth, requireRole("admin"), async (
   if (!["Approved", "Pending", "Suspended"].includes(status)) {
     return response.status(400).json({ error: "Invalid partner status." });
   }
-  const result = await getDb().collection("partners").updateOne(
-    { id: request.params.id },
-    { $set: { status } }
+  const query = ObjectId.isValid(request.params.id)
+    ? { $or: [{ _id: new ObjectId(request.params.id) }, { _id: request.params.id }] }
+    : { _id: request.params.id };
+  const target = await getDb().collection("user").findOne({ ...query, role: "manager" });
+  if (!target) return response.status(404).json({ error: "Partner not found." });
+
+  await getDb().collection("user").updateOne(
+    { _id: target._id },
+    { $set: { suspended: status === "Suspended" } }
   );
-  if (result.matchedCount === 0) return response.status(404).json({ error: "Partner not found." });
-  const partner = await getDb().collection("partners").findOne({ id: request.params.id });
-  response.json({ partner: toClient(partner) });
+
+  response.json({
+    partner: {
+      id: String(target._id),
+      businessName: target.businessName || target.name,
+      ownerName: target.name,
+      email: target.email,
+      city: target.address || "Bangladesh",
+      specialty: target.businessDescription || "Catering Services",
+      status,
+      packagesCount: 0,
+      completedEvents: 0,
+    },
+  });
 });
 
 app.get("/api/users", requireAuth, requireRole("admin"), async (_request, response) => {
@@ -526,8 +836,8 @@ app.patch("/api/users/:id/status", requireAuth, requireRole("admin"), async (req
     : { _id: request.params.id };
   const target = await getDb().collection("user").findOne(query);
   if (!target) return response.status(404).json({ error: "User not found." });
-  if (target.email === request.authSession.user.email) {
-    return response.status(400).json({ error: "You cannot suspend your own account." });
+  if (target.email === request.authSession.user.email || isConfiguredAdminEmail(target.email)) {
+    return response.status(403).json({ error: "Administrator accounts cannot be suspended." });
   }
   await getDb().collection("user").updateOne(query, { $set: { suspended: status === "Suspended" } });
   response.json({
@@ -536,6 +846,7 @@ app.patch("/api/users/:id/status", requireAuth, requireRole("admin"), async (req
       name: target.name,
       email: target.email,
       role: target.role ?? "customer",
+      businessName: target.businessName ?? "",
       status,
       joinedAt: target.createdAt ? new Date(target.createdAt).toISOString().slice(0, 10) : "",
     },
@@ -544,16 +855,18 @@ app.patch("/api/users/:id/status", requireAuth, requireRole("admin"), async (req
 
 app.patch("/api/users/:id/role", requireAuth, requireRole("admin"), async (request, response) => {
   const { role } = request.body ?? {};
-  if (!["customer", "manager", "admin"].includes(role)) {
-    return response.status(400).json({ error: "Invalid role." });
+  if (!["customer", "manager"].includes(role)) {
+    return response.status(403).json({
+      error: "Only Customer or Catering Manager roles can be assigned. Platform admins are fixed.",
+    });
   }
   const query = ObjectId.isValid(request.params.id)
     ? { $or: [{ _id: new ObjectId(request.params.id) }, { _id: request.params.id }] }
     : { _id: request.params.id };
   const target = await getDb().collection("user").findOne(query);
   if (!target) return response.status(404).json({ error: "User not found." });
-  if (target.email === request.authSession.user.email) {
-    return response.status(400).json({ error: "You cannot change your own role." });
+  if (target.email === request.authSession.user.email || isConfiguredAdminEmail(target.email)) {
+    return response.status(403).json({ error: "Configured administrator roles cannot be changed." });
   }
   await getDb().collection("user").updateOne(query, { $set: { role } });
   response.json({
@@ -562,10 +875,606 @@ app.patch("/api/users/:id/role", requireAuth, requireRole("admin"), async (reque
       name: target.name,
       email: target.email,
       role,
+      businessName: target.businessName ?? "",
       status: target.suspended ? "Suspended" : "Active",
       joinedAt: target.createdAt ? new Date(target.createdAt).toISOString().slice(0, 10) : "",
     },
   });
+});
+
+// --- Analytics (MongoDB Aggregation Pipelines) -------------------------
+
+function mergeMonthlyBuckets(aggRows, months = 6) {
+  const buckets = recentMonthBuckets(months);
+  for (const row of aggRows) {
+    const bucket = buckets.find((b) => b.key === row._id);
+    if (bucket) {
+      bucket.value = row.revenue ?? 0;
+      bucket.bookings = row.bookings ?? 0;
+    }
+  }
+  return buckets.map(({ label, value, bookings }) => ({ label, value, bookings }));
+}
+
+app.get("/api/analytics/admin", requireAuth, requireRole("admin"), async (_request, response) => {
+  const db = getDb();
+  const bookingsCol = db.collection("bookings");
+  const packagesCol = db.collection("packages");
+  const usersCol = db.collection("user");
+
+  const [bookingFacet, packageStats, userRoleCounts, awaitingPaymentList] = await Promise.all([
+    bookingsCol
+      .aggregate([
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalBookings: { $sum: 1 },
+                  completedEvents: {
+                    $sum: {
+                      $cond: [{ $in: ["$status", ["Completed", "Paid"]] }, 1, 0],
+                    },
+                  },
+                  paidTransactions: {
+                    $sum: { $cond: [{ $eq: ["$paymentStatus", "Paid"] }, 1, 0] },
+                  },
+                  totalRevenue: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentStatus", "Paid"] }, "$totalAmount", 0],
+                    },
+                  },
+                  pendingPaymentsAmount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ["$status", "Completed"] },
+                            { $eq: ["$paymentStatus", "Unpaid"] },
+                          ],
+                        },
+                        "$totalAmount",
+                        0,
+                      ],
+                    },
+                  },
+                  awaitingPaymentCount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ["$status", "Completed"] },
+                            { $eq: ["$paymentStatus", "Unpaid"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+            statusDistribution: [
+              { $group: { _id: "$status", count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+            ],
+            bookingsByManager: [
+              {
+                $group: {
+                  _id: "$catererEmail",
+                  catererName: { $first: "$catererName" },
+                  totalBookings: { $sum: 1 },
+                  completedBookings: {
+                    $sum: {
+                      $cond: [{ $in: ["$status", ["Completed", "Paid"]] }, 1, 0],
+                    },
+                  },
+                  pendingBookings: {
+                    $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] },
+                  },
+                  revenueReceived: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentStatus", "Paid"] }, "$totalAmount", 0],
+                    },
+                  },
+                },
+              },
+              { $sort: { totalBookings: -1, revenueReceived: -1 } },
+            ],
+            popularPackages: [
+              {
+                $group: {
+                  _id: "$packageId",
+                  packageTitle: { $first: "$packageTitle" },
+                  catererName: { $first: "$catererName" },
+                  totalBookings: { $sum: 1 },
+                  totalGuests: { $sum: "$guestCount" },
+                  totalValue: { $sum: "$totalAmount" },
+                },
+              },
+              { $sort: { totalBookings: -1, totalValue: -1 } },
+              { $limit: 5 },
+            ],
+            monthlyRevenue: [
+              {
+                $match: {
+                  status: { $nin: ["Cancelled", "Rejected"] },
+                },
+              },
+              {
+                $addFields: {
+                  monthKey: {
+                    $substrCP: [
+                      { $ifNull: ["$paidAt", { $ifNull: ["$eventDate", "$createdAt"] }] },
+                      0,
+                      7,
+                    ],
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: "$monthKey",
+                  revenue: { $sum: "$totalAmount" },
+                  bookings: { $sum: 1 },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+          },
+        },
+      ])
+      .toArray(),
+    packagesCol
+      .aggregate([
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  totalPackages: { $sum: 1 },
+                  activePackages: {
+                    $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] },
+                  },
+                },
+              },
+            ],
+            byCategory: [
+              { $group: { _id: "$category", count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+            ],
+          },
+        },
+      ])
+      .toArray(),
+    usersCol
+      .aggregate([
+        { $group: { _id: { $ifNull: ["$role", "customer"] }, count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    bookingsCol
+      .find({ status: "Completed", paymentStatus: "Unpaid" })
+      .sort({ eventDate: 1 })
+      .limit(20)
+      .toArray(),
+  ]);
+
+  const facet = bookingFacet[0] ?? {};
+  const summary = facet.summary?.[0] ?? {
+    totalBookings: 0,
+    completedEvents: 0,
+    paidTransactions: 0,
+    totalRevenue: 0,
+    pendingPaymentsAmount: 0,
+    awaitingPaymentCount: 0,
+  };
+  const pkgFacet = packageStats[0] ?? {};
+  const pkgTotals = pkgFacet.totals?.[0] ?? { totalPackages: 0, activePackages: 0 };
+
+  const roleMap = Object.fromEntries(userRoleCounts.map((r) => [r._id, r.count]));
+
+  response.json({
+    summary: {
+      totalCustomers: roleMap.customer ?? 0,
+      totalManagers: roleMap.manager ?? 0,
+      totalAdmins: roleMap.admin ?? 0,
+      totalPackages: pkgTotals.totalPackages,
+      activePackages: pkgTotals.activePackages,
+      totalBookings: summary.totalBookings,
+      completedEvents: summary.completedEvents,
+      paidTransactions: summary.paidTransactions,
+      totalRevenue: summary.totalRevenue,
+      pendingPaymentsAmount: summary.pendingPaymentsAmount,
+      awaitingPaymentCount: summary.awaitingPaymentCount,
+    },
+    monthlyRevenue: mergeMonthlyBuckets(facet.monthlyRevenue ?? [], 6),
+    statusDistribution: (facet.statusDistribution ?? []).map((row) => ({
+      status: row._id,
+      count: row.count,
+    })),
+    bookingsByManager: (facet.bookingsByManager ?? []).map((row) => ({
+      catererEmail: row._id,
+      catererName: row.catererName,
+      totalBookings: row.totalBookings,
+      completedBookings: row.completedBookings,
+      pendingBookings: row.pendingBookings,
+      revenueReceived: row.revenueReceived,
+    })),
+    popularPackages: (facet.popularPackages ?? []).map((row) => ({
+      packageId: row._id,
+      packageTitle: row.packageTitle,
+      catererName: row.catererName,
+      totalBookings: row.totalBookings,
+      totalGuests: row.totalGuests,
+      totalValue: row.totalValue,
+    })),
+    categoryDistribution: (pkgFacet.byCategory ?? []).map((row) => ({
+      category: row._id,
+      count: row.count,
+    })),
+    awaitingPayment: awaitingPaymentList.map(toClient),
+  });
+});
+
+app.get("/api/analytics/manager", requireAuth, requireRole("manager"), async (request, response) => {
+  const user = request.authSession.user;
+  const match = bookingVisibility(user);
+  const pkgMatch = user.businessName
+    ? { $or: [{ catererEmail: user.email }, { catererName: user.businessName }] }
+    : { catererEmail: user.email };
+
+  const db = getDb();
+  const [bookingFacet, pkgTotals, awaitingPaymentList] = await Promise.all([
+    db
+      .collection("bookings")
+      .aggregate([
+        { $match: match },
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalBookings: { $sum: 1 },
+                  pendingCount: {
+                    $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] },
+                  },
+                  confirmedCount: {
+                    $sum: {
+                      $cond: [
+                        { $in: ["$status", ["Confirmed", "Preparing", "In Progress"]] },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  completedEvents: {
+                    $sum: {
+                      $cond: [{ $in: ["$status", ["Completed", "Paid"]] }, 1, 0],
+                    },
+                  },
+                  paidTransactions: {
+                    $sum: { $cond: [{ $eq: ["$paymentStatus", "Paid"] }, 1, 0] },
+                  },
+                  totalRevenue: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentStatus", "Paid"] }, "$totalAmount", 0],
+                    },
+                  },
+                  pendingPaymentsAmount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ["$status", "Completed"] },
+                            { $eq: ["$paymentStatus", "Unpaid"] },
+                          ],
+                        },
+                        "$totalAmount",
+                        0,
+                      ],
+                    },
+                  },
+                  awaitingPaymentCount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ["$status", "Completed"] },
+                            { $eq: ["$paymentStatus", "Unpaid"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+            statusDistribution: [
+              { $group: { _id: "$status", count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+            ],
+            popularPackages: [
+              {
+                $group: {
+                  _id: "$packageId",
+                  packageTitle: { $first: "$packageTitle" },
+                  totalBookings: { $sum: 1 },
+                  totalGuests: { $sum: "$guestCount" },
+                  totalValue: { $sum: "$totalAmount" },
+                },
+              },
+              { $sort: { totalBookings: -1, totalValue: -1 } },
+              { $limit: 5 },
+            ],
+            monthlyRevenue: [
+              { $match: { status: { $in: ["Completed", "Paid"] } } },
+              {
+                $addFields: {
+                  monthKey: {
+                    $substrCP: [
+                      { $ifNull: ["$paidAt", { $ifNull: ["$eventDate", "$createdAt"] }] },
+                      0,
+                      7,
+                    ],
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: "$monthKey",
+                  revenue: { $sum: "$totalAmount" },
+                  bookings: { $sum: 1 },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+          },
+        },
+      ])
+      .toArray(),
+    db
+      .collection("packages")
+      .aggregate([
+        { $match: pkgMatch },
+        {
+          $group: {
+            _id: null,
+            totalPackages: { $sum: 1 },
+            activePackages: {
+              $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] },
+            },
+          },
+        },
+      ])
+      .toArray(),
+    db
+      .collection("bookings")
+      .find({ ...match, status: "Completed", paymentStatus: "Unpaid" })
+      .sort({ eventDate: 1 })
+      .toArray(),
+  ]);
+
+  const facet = bookingFacet[0] ?? {};
+  const summary = facet.summary?.[0] ?? {
+    totalBookings: 0,
+    pendingCount: 0,
+    confirmedCount: 0,
+    completedEvents: 0,
+    paidTransactions: 0,
+    totalRevenue: 0,
+    pendingPaymentsAmount: 0,
+    awaitingPaymentCount: 0,
+  };
+  const pkgSummary = pkgTotals[0] ?? { totalPackages: 0, activePackages: 0 };
+
+  response.json({
+    summary: {
+      totalPackages: pkgSummary.totalPackages,
+      activePackages: pkgSummary.activePackages,
+      totalBookings: summary.totalBookings,
+      pendingCount: summary.pendingCount,
+      confirmedCount: summary.confirmedCount,
+      completedEvents: summary.completedEvents,
+      paidTransactions: summary.paidTransactions,
+      totalRevenue: summary.totalRevenue,
+      pendingPaymentsAmount: summary.pendingPaymentsAmount,
+      awaitingPaymentCount: summary.awaitingPaymentCount,
+    },
+    monthlyRevenue: mergeMonthlyBuckets(facet.monthlyRevenue ?? [], 6),
+    statusDistribution: (facet.statusDistribution ?? []).map((row) => ({
+      status: row._id,
+      count: row.count,
+    })),
+    popularPackages: (facet.popularPackages ?? []).map((row) => ({
+      packageId: row._id,
+      packageTitle: row.packageTitle,
+      totalBookings: row.totalBookings,
+      totalGuests: row.totalGuests,
+      totalValue: row.totalValue,
+    })),
+    awaitingPayment: awaitingPaymentList.map(toClient),
+  });
+});
+
+app.get("/api/analytics/customer", requireAuth, requireRole("customer"), async (request, response) => {
+  const email = request.authSession.user.email;
+  const db = getDb();
+
+  const [bookingFacet, awaitingPaymentList] = await Promise.all([
+    db
+      .collection("bookings")
+      .aggregate([
+        { $match: { customerEmail: email } },
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalBookings: { $sum: 1 },
+                  pendingCount: {
+                    $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] },
+                  },
+                  confirmedCount: {
+                    $sum: {
+                      $cond: [
+                        { $in: ["$status", ["Confirmed", "Preparing", "In Progress"]] },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  completedEvents: {
+                    $sum: {
+                      $cond: [{ $in: ["$status", ["Completed", "Paid"]] }, 1, 0],
+                    },
+                  },
+                  awaitingPaymentCount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: ["$status", "Completed"] },
+                            { $eq: ["$paymentStatus", "Unpaid"] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  totalPaid: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentStatus", "Paid"] }, "$totalAmount", 0],
+                    },
+                  },
+                },
+              },
+            ],
+            statusDistribution: [
+              { $group: { _id: "$status", count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+            ],
+            monthlySpend: [
+              { $match: { status: { $nin: ["Cancelled", "Rejected"] } } },
+              {
+                $addFields: {
+                  monthKey: {
+                    $substrCP: [
+                      { $ifNull: ["$paidAt", { $ifNull: ["$eventDate", "$createdAt"] }] },
+                      0,
+                      7,
+                    ],
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: "$monthKey",
+                  revenue: { $sum: "$totalAmount" },
+                  bookings: { $sum: 1 },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+          },
+        },
+      ])
+      .toArray(),
+    db
+      .collection("bookings")
+      .find({ customerEmail: email, status: "Completed", paymentStatus: "Unpaid" })
+      .sort({ eventDate: 1 })
+      .toArray(),
+  ]);
+
+  const facet = bookingFacet[0] ?? {};
+  const summary = facet.summary?.[0] ?? {
+    totalBookings: 0,
+    pendingCount: 0,
+    confirmedCount: 0,
+    completedEvents: 0,
+    awaitingPaymentCount: 0,
+    totalPaid: 0,
+  };
+
+  response.json({
+    summary,
+    monthlySpend: mergeMonthlyBuckets(facet.monthlySpend ?? [], 6),
+    statusDistribution: (facet.statusDistribution ?? []).map((row) => ({
+      status: row._id,
+      count: row.count,
+    })),
+    awaitingPayment: awaitingPaymentList.map(toClient),
+  });
+});
+
+// --- Notifications ------------------------------------------------------
+
+app.get("/api/notifications", requireAuth, async (request, response) => {
+  const email = String(request.authSession.user.email || "").trim().toLowerCase();
+  const notifications = await getDb()
+    .collection("notifications")
+    .find({ recipientEmail: email })
+    .sort({ createdAt: -1 })
+    .limit(30)
+    .toArray();
+  const unreadCount = notifications.filter((n) => !n.read).length;
+  response.json({ notifications: notifications.map(toClient), unreadCount });
+});
+
+app.patch("/api/notifications/read-all", requireAuth, async (request, response) => {
+  const email = String(request.authSession.user.email || "").trim().toLowerCase();
+  await getDb()
+    .collection("notifications")
+    .updateMany({ recipientEmail: email, read: false }, { $set: { read: true } });
+  response.json({ message: "All notifications marked as read." });
+});
+
+app.patch("/api/notifications/:id/read", requireAuth, async (request, response) => {
+  const email = String(request.authSession.user.email || "").trim().toLowerCase();
+  const result = await getDb()
+    .collection("notifications")
+    .updateOne({ id: request.params.id, recipientEmail: email }, { $set: { read: true } });
+  if (result.matchedCount === 0) {
+    return response.status(404).json({ error: "Notification not found." });
+  }
+  response.json({ message: "Notification marked as read." });
+});
+
+// --- Contact Inquiries --------------------------------------------------
+
+app.post("/api/contact", async (request, response) => {
+  const { name, email, topic, message } = request.body ?? {};
+  if (!isNonEmptyString(name, 100, 2)) {
+    return response.status(400).json({ error: "Please enter your full name (at least 2 characters)." });
+  }
+  if (!isValidEmail(email)) {
+    return response.status(400).json({ error: "Please enter a valid email address." });
+  }
+  if (!isNonEmptyString(topic, 120, 2)) {
+    return response.status(400).json({ error: "Please select an inquiry topic." });
+  }
+  if (!isNonEmptyString(message, 2000, 10)) {
+    return response.status(400).json({ error: "Please write a message of at least 10 characters." });
+  }
+
+  await getDb().collection("contact_inquiries").insertOne({
+    id: `INQ-${Date.now()}`,
+    name: name.trim(),
+    email: email.trim().toLowerCase(),
+    topic: topic.trim(),
+    message: message.trim(),
+    createdAt: new Date().toISOString(),
+  });
+
+  response.status(201).json({ message: "Your inquiry has been received." });
 });
 
 app.use((_request, response) => {

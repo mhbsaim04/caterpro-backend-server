@@ -21,6 +21,7 @@ export async function connectToMongoDB() {
   await database.collection("bookings").createIndex({ customerEmail: 1 });
   await database.collection("bookings").createIndex({ catererEmail: 1 });
   await database.collection("bookings").createIndex({ status: 1 });
+  await database.collection("notifications").createIndex({ recipientEmail: 1, createdAt: -1 });
 
   console.log("You successfully connected to MongoDB!");
   return database;
