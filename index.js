@@ -807,7 +807,7 @@ app.post("/api/payments/ipn", async (request, response) => {
   response.status(200).json({ status: result.ok ? "SUCCESS" : "FAILED" });
 });
 
-async function handleGatewayAbort(kind) {
+function handleGatewayAbort(kind) {
   return async (request, response) => {
     const tranId = request.body?.tran_id || request.query?.tran_id;
     const transaction = await findTransactionByTranId(tranId);
