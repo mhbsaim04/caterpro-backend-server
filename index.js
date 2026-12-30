@@ -18,13 +18,6 @@ const port = Number(process.env.PORT || 5000);
 app.use(cors({ origin: frontendOrigin, credentials: true }));
 app.use(express.json({ limit: "64kb" }));
 
-const PACKAGE_CATEGORIES = [
-  "Weddings & Galas",
-  "Corporate Events",
-  "Family Gatherings",
-  "Cocktail & Social",
-];
-
 function toClient(doc) {
   if (!doc) return doc;
   const { _id, ...rest } = doc;
@@ -104,7 +97,7 @@ function cleanMenuItems(menuItems) {
 function isValidPackageBody(body) {
   return (
     isNonEmptyString(body.title, 120) &&
-    PACKAGE_CATEGORIES.includes(body.category) &&
+    isNonEmptyString(body.category, 80) &&
     Number.isFinite(body.pricePerGuest) && body.pricePerGuest > 0 &&
     Number.isFinite(body.serviceFee) && body.serviceFee >= 0 &&
     Number.isInteger(body.minGuests) && body.minGuests > 0 &&
@@ -137,12 +130,15 @@ app.post("/api/packages", requireAuth, requireRole("manager", "admin"), async (r
     return response.status(400).json({ error: "Invalid package details." });
   }
 
-  const imageByCategory = {
-    "Weddings & Galas": "/images/hero-banquet.jpg",
-    "Corporate Events": "/images/pkg-corporate.jpg",
-    "Family Gatherings": "/images/pkg-family.jpg",
-    "Cocktail & Social": "/images/pkg-cocktail.jpg",
-  };
+  const categoryDoc = await getDb()
+    .collection("categories")
+    .findOne({ name: category.trim() });
+  if (!categoryDoc) {
+    return response.status(400).json({
+      error: "Category not found. An admin must create this category first.",
+    });
+  }
+
   const slug =
     title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") +
     `-${Math.floor(10 + Math.random() * 89)}`;
@@ -160,7 +156,9 @@ app.post("/api/packages", requireAuth, requireRole("manager", "admin"), async (r
     maxGuests,
     rating: 5.0,
     reviewCount: 0,
-    image: isNonEmptyString(body.image, 500) ? body.image.trim() : imageByCategory[category],
+    image: isNonEmptyString(body.image, 500)
+      ? body.image.trim()
+      : (categoryDoc.image ?? "/images/hero-banquet.jpg"),
     ...(Array.isArray(body.images)
       ? { images: body.images.filter((src) => isNonEmptyString(src, 500)).map((src) => src.trim()) }
       : {}),
@@ -200,6 +198,15 @@ app.patch("/api/packages/:id", requireAuth, requireRole("manager", "admin"), asy
 
   if (!isValidPackageBody(body)) {
     return response.status(400).json({ error: "Invalid package details." });
+  }
+
+  const categoryDoc = await getDb()
+    .collection("categories")
+    .findOne({ name: body.category.trim() });
+  if (!categoryDoc) {
+    return response.status(400).json({
+      error: "Category not found. An admin must create this category first.",
+    });
   }
 
   const update = {
