@@ -9,6 +9,12 @@ import { isConfiguredAdminEmail } from "./auth.js";
 import { requireAuth, requireRole } from "./auth-middleware.js";
 import { connectToMongoDB, disconnectFromMongoDB, getDb } from "./db.js";
 import {
+  sendBookingRequestEmails,
+  sendEventCompletedEmail,
+  sendPaymentCompletedEmails,
+  sendQuotationConfirmedEmail,
+} from "./mailer.js";
+import {
   backendBaseUrl,
   findTransactionByTranId,
   frontendOrigin as paymentFrontendOrigin,
@@ -538,6 +544,7 @@ app.post("/api/bookings", requireAuth, requireRole("customer"), async (request, 
       bookingId: booking.id,
     }),
   ]);
+  void sendBookingRequestEmails(booking);
   response.status(201).json({ booking: toClient({ ...booking, _id: insertedId }) });
 });
 
@@ -611,6 +618,12 @@ app.patch("/api/bookings/:id/status", requireAuth, async (request, response) => 
       ...customerNotificationMap[status],
       bookingId: booking.id,
     });
+  }
+
+  if (status === "Confirmed") {
+    void sendQuotationConfirmedEmail({ ...booking, status });
+  } else if (status === "Completed") {
+    void sendEventCompletedEmail({ ...booking, status });
   }
 
   response.json({ booking: toClient({ ...booking, status }) });
@@ -770,9 +783,10 @@ async function paymentFrontendRedirect(response, bookingId, outcome) {
 
 async function handleGatewaySuccess(request, response) {
   const { tran_id: tranId, val_id: valId } = request.body ?? {};
+  const wasPaid = (await findTransactionByTranId(tranId))?.status === "Paid";
   const result = await verifyAndSettle(tranId, valId);
   const transaction = result.transaction;
-  if (result.ok && transaction) {
+  if (result.ok && transaction && !wasPaid) {
     const booking = await findBooking(transaction.bookingId);
     await Promise.all([
       createNotification({
@@ -790,6 +804,7 @@ async function handleGatewaySuccess(request, response) {
         bookingId: booking.id,
       }),
     ]);
+    void sendPaymentCompletedEmails(booking, transaction);
   }
   await paymentFrontendRedirect(
     response,
@@ -803,7 +818,14 @@ app.get("/api/payments/success", handleGatewaySuccess);
 
 app.post("/api/payments/ipn", async (request, response) => {
   const { tran_id: tranId, val_id: valId } = request.body ?? {};
+  const wasPaid = (await findTransactionByTranId(tranId))?.status === "Paid";
   const result = await verifyAndSettle(tranId, valId);
+  if (result.ok && !wasPaid && result.transaction) {
+    const booking = await findBooking(result.transaction.bookingId);
+    if (booking) {
+      void sendPaymentCompletedEmails(booking, result.transaction);
+    }
+  }
   response.status(200).json({ status: result.ok ? "SUCCESS" : "FAILED" });
 });
 
