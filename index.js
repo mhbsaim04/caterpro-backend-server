@@ -8,6 +8,14 @@ import { ensureConfiguredAdmins } from "./admins.js";
 import { isConfiguredAdminEmail } from "./auth.js";
 import { requireAuth, requireRole } from "./auth-middleware.js";
 import { connectToMongoDB, disconnectFromMongoDB, getDb } from "./db.js";
+import {
+  backendBaseUrl,
+  findTransactionByTranId,
+  frontendOrigin as paymentFrontendOrigin,
+  getSslcz,
+  markTransactionFailed,
+  verifyAndSettle,
+} from "./payments.js";
 
 await connectToMongoDB();
 await ensureConfiguredAdmins();
@@ -26,6 +34,8 @@ app.use(
   })
 );
 app.use(express.json({ limit: "64kb" }));
+// SSLCommerz posts callback callbacks as application/x-www-form-urlencoded.
+app.use(express.urlencoded({ extended: true, limit: "64kb" }));
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -606,47 +616,317 @@ app.patch("/api/bookings/:id/status", requireAuth, async (request, response) => 
   response.json({ booking: toClient({ ...booking, status }) });
 });
 
-app.post("/api/bookings/:id/pay", requireAuth, requireRole("customer"), async (request, response) => {
+// Direct payment marking is disabled: bookings become Paid only after
+// server-side SSLCommerz verification (see /api/payments/* below).
+app.post("/api/bookings/:id/pay", (_request, response) => {
+  response.status(410).json({
+    error: "Direct payment marking is disabled. Use POST /api/payments/initiate to pay via SSLCommerz.",
+  });
+});
+
+// --- Payments (SSLCommerz, Pay After Service Completion) ------------------
+
+app.post("/api/payments/initiate", requireAuth, requireRole("customer"), async (request, response) => {
   const user = request.authSession.user;
-  const booking = await findBooking(request.params.id);
+  const bookingId = request.body?.bookingId;
+  if (!bookingId) {
+    return response.status(400).json({ error: "bookingId is required." });
+  }
+
+  const booking = await findBooking(bookingId);
   if (!booking || booking.customerEmail !== user.email) {
     return response.status(404).json({ error: "Booking not found." });
   }
-  if (booking.status !== "Completed" || booking.paymentStatus === "Paid") {
-    return response.status(409).json({ error: "Payment is only available after the event is Completed and before it is Paid." });
+  if (booking.status !== "Completed") {
+    return response.status(409).json({
+      error: "Payment is only available after the catering manager marks the event as Completed.",
+    });
+  }
+  if (booking.paymentStatus === "Paid") {
+    return response.status(409).json({ error: "This booking has already been paid." });
   }
 
-  const { paymentMethod } = request.body ?? {};
-  const allowedPaymentMethods = new Set(["bkash", "nagad", "card", "bank"]);
-  const normalizedMethod =
-    isNonEmptyString(paymentMethod, 60) && allowedPaymentMethods.has(paymentMethod.trim().toLowerCase())
-      ? paymentMethod.trim().toLowerCase()
-      : "bkash";
-  const update = {
-    status: "Paid",
-    paymentStatus: "Paid",
-    paidAt: new Date().toISOString(),
-    paymentMethod: normalizedMethod,
-    paymentReference: `PAY-${Date.now()}`,
+  const db = getDb();
+  const paidTransaction = await db
+    .collection("transactions")
+    .findOne({ bookingId: booking.id, status: "Paid" });
+  if (paidTransaction) {
+    return response.status(409).json({ error: "This booking has already been paid." });
+  }
+
+  const sslcz = getSslcz();
+  if (!sslcz) {
+    return response.status(503).json({
+      error: "Online payment is not configured. Please contact the administrator.",
+    });
+  }
+
+  // Supersede any stale pending attempts for this booking.
+  await db.collection("transactions").updateMany(
+    { bookingId: booking.id, status: "Pending" },
+    {
+      $set: {
+        status: "Failed",
+        failureReason: "Superseded by a new payment attempt.",
+        updatedAt: new Date().toISOString(),
+      },
+    }
+  );
+
+  const tranId = `CP${booking.id.replace(/[^A-Za-z0-9]/g, "")}${Date.now()}`;
+  const transaction = {
+    id: `txn_${tranId}`,
+    tranId,
+    bookingId: booking.id,
+    customerId: user.id ? String(user.id) : undefined,
+    customerName: booking.customerName,
+    customerEmail: booking.customerEmail,
+    catererName: booking.catererName,
+    catererEmail: booking.catererEmail,
+    packageTitle: booking.packageTitle,
+    amount: Number(booking.totalAmount),
+    currency: "BDT",
+    status: "Pending",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
   };
-  await getDb().collection("bookings").updateOne({ id: booking.id }, { $set: update });
-  await Promise.all([
-    createNotification({
-      recipientEmail: booking.customerEmail,
-      title: "Payment Successful",
-      message: `Your payment of ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} via ${normalizedMethod.toUpperCase()} for ${booking.id} is confirmed.`,
-      type: "payment",
-      bookingId: booking.id,
-    }),
-    createNotification({
-      recipientEmail: booking.catererEmail,
-      title: "Payment Received",
-      message: `Received ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} from ${booking.customerName} for booking ${booking.id}.`,
-      type: "payment",
-      bookingId: booking.id,
-    }),
-  ]);
-  response.json({ booking: toClient({ ...booking, ...update }) });
+  await db.collection("transactions").insertOne(transaction);
+
+  const apiBase = backendBaseUrl();
+  const customerAddress = user.address || "Dhaka";
+  const gatewayData = {
+    total_amount: Number(booking.totalAmount),
+    currency: "BDT",
+    tran_id: tranId,
+    success_url: `${apiBase}/api/payments/success`,
+    fail_url: `${apiBase}/api/payments/fail`,
+    cancel_url: `${apiBase}/api/payments/cancel`,
+    ipn_url: `${apiBase}/api/payments/ipn`,
+    shipping_method: "No",
+    product_name: booking.packageTitle,
+    product_category: booking.eventType || "Catering Service",
+    product_profile: "general",
+    cus_name: user.name || booking.customerName,
+    cus_email: user.email,
+    cus_add1: customerAddress,
+    cus_add2: customerAddress,
+    cus_city: "Dhaka",
+    cus_state: "Dhaka",
+    cus_postcode: "1000",
+    cus_country: "Bangladesh",
+    cus_phone: user.phone || "01711111111",
+    cus_fax: user.phone || "01711111111",
+    ship_name: user.name || booking.customerName,
+    ship_add1: customerAddress,
+    ship_add2: customerAddress,
+    ship_city: "Dhaka",
+    ship_state: "Dhaka",
+    ship_postcode: "1000",
+    ship_country: "Bangladesh",
+    value_a: booking.id,
+    value_b: transaction.id,
+  };
+
+  let gatewayResponse;
+  try {
+    gatewayResponse = await sslcz.init(gatewayData);
+  } catch (error) {
+    console.error("SSLCommerz init failed:", error?.message || error);
+    await markTransactionFailed(tranId, "Payment gateway initiation failed.");
+    return response.status(502).json({ error: "Could not reach the payment gateway. Please try again." });
+  }
+
+  const gatewayUrl = gatewayResponse?.GatewayPageURL;
+  if (!gatewayUrl) {
+    await markTransactionFailed(tranId, "Payment gateway did not return a payment URL.");
+    return response.status(502).json({ error: "Payment gateway initiation failed. Please try again." });
+  }
+
+  await db.collection("transactions").updateOne(
+    { tranId },
+    {
+      $set: {
+        "gateway.sessionkey": gatewayResponse.sessionkey ?? null,
+        updatedAt: new Date().toISOString(),
+      },
+    }
+  );
+
+  response.status(201).json({
+    url: gatewayUrl,
+    tranId,
+    transactionId: transaction.id,
+    amount: transaction.amount,
+  });
+});
+
+async function paymentFrontendRedirect(response, bookingId, outcome) {
+  const origin = paymentFrontendOrigin();
+  const target = bookingId
+    ? `${origin}/bookings/${encodeURIComponent(bookingId)}?payment=${outcome}`
+    : `${origin}/dashboard/customer/bookings?payment=${outcome}`;
+  response.redirect(target);
+}
+
+async function handleGatewaySuccess(request, response) {
+  const { tran_id: tranId, val_id: valId } = request.body ?? {};
+  const result = await verifyAndSettle(tranId, valId);
+  const transaction = result.transaction;
+  if (result.ok && transaction) {
+    const booking = await findBooking(transaction.bookingId);
+    await Promise.all([
+      createNotification({
+        recipientEmail: booking.customerEmail,
+        title: "Payment Successful",
+        message: `Your payment of ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} for ${booking.id} is confirmed.`,
+        type: "payment",
+        bookingId: booking.id,
+      }),
+      createNotification({
+        recipientEmail: booking.catererEmail,
+        title: "Payment Received",
+        message: `Received ৳${Number(booking.totalAmount || 0).toLocaleString("en-BD")} from ${booking.customerName} for booking ${booking.id}.`,
+        type: "payment",
+        bookingId: booking.id,
+      }),
+    ]);
+  }
+  await paymentFrontendRedirect(
+    response,
+    transaction?.bookingId,
+    result.ok ? "success" : "failed"
+  );
+}
+
+app.post("/api/payments/success", handleGatewaySuccess);
+app.get("/api/payments/success", handleGatewaySuccess);
+
+app.post("/api/payments/ipn", async (request, response) => {
+  const { tran_id: tranId, val_id: valId } = request.body ?? {};
+  const result = await verifyAndSettle(tranId, valId);
+  response.status(200).json({ status: result.ok ? "SUCCESS" : "FAILED" });
+});
+
+async function handleGatewayAbort(kind) {
+  return async (request, response) => {
+    const tranId = request.body?.tran_id || request.query?.tran_id;
+    const transaction = await findTransactionByTranId(tranId);
+    if (transaction?.status === "Pending") {
+      await markTransactionFailed(
+        tranId,
+        kind === "cancel" ? "Cancelled by customer at gateway." : "Payment failed at gateway."
+      );
+    }
+    await paymentFrontendRedirect(
+      response,
+      transaction?.bookingId,
+      kind === "cancel" ? "cancelled" : "failed"
+    );
+  };
+}
+
+app.post("/api/payments/fail", handleGatewayAbort("fail"));
+app.post("/api/payments/cancel", handleGatewayAbort("cancel"));
+app.get("/api/payments/fail", handleGatewayAbort("fail"));
+app.get("/api/payments/cancel", handleGatewayAbort("cancel"));
+
+app.get("/api/payments", requireAuth, async (request, response) => {
+  const user = request.authSession.user;
+  const filter = {};
+  if (user.role === "customer") filter.customerEmail = user.email;
+  else if (user.role === "manager") filter.catererEmail = user.email;
+  if (request.query.status) filter.status = String(request.query.status);
+
+  const transactions = await getDb()
+    .collection("transactions")
+    .find(filter)
+    .sort({ createdAt: -1 })
+    .limit(200)
+    .toArray();
+  response.json({ transactions: transactions.map(toClient) });
+});
+
+app.post("/api/payments/:id/refund", requireAuth, requireRole("admin"), async (request, response) => {
+  const db = getDb();
+  const transaction = await db.collection("transactions").findOne({
+    $or: [{ id: request.params.id }, { tranId: request.params.id }],
+  });
+  if (!transaction) {
+    return response.status(404).json({ error: "Transaction not found." });
+  }
+  if (transaction.status !== "Paid") {
+    return response.status(409).json({ error: "Only a Paid transaction can be refunded." });
+  }
+  const bankTranId = transaction.gateway?.bankTranId || transaction.paymentReference;
+  if (!bankTranId || bankTranId === transaction.tranId) {
+    return response.status(400).json({
+      error: "Bank transaction id is unavailable; this payment cannot be refunded via API yet.",
+    });
+  }
+
+  const sslcz = getSslcz();
+  if (!sslcz) {
+    return response.status(503).json({ error: "Payment gateway is not configured." });
+  }
+
+  const refundRefId = transaction.refundRefId || `REF${transaction.tranId}`;
+  const remarks = request.body?.remarks || "Refund for CaterPro booking payment";
+  try {
+    const refundResponse = await sslcz.initiateRefund({
+      refund_amount: Number(transaction.amount),
+      refund_remarks: String(remarks),
+      bank_tran_id: bankTranId,
+      refe_id: refundRefId,
+    });
+    if (String(refundResponse?.status ?? "").toUpperCase() !== "SUCCESS") {
+      return response.status(502).json({
+        error: "Refund was not accepted by the gateway.",
+        gateway: refundResponse,
+      });
+    }
+    const updated = await db
+      .collection("transactions")
+      .findOneAndUpdate(
+        { _id: transaction._id },
+        {
+          $set: {
+            status: "Refunded",
+            refundRefId: refundResponse.refund_ref_id || refundRefId,
+            refundRemarks: String(remarks),
+            refundedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        { returnDocument: "after" }
+      );
+    response.json({ transaction: toClient(updated) });
+  } catch (error) {
+    console.error("SSLCommerz refund failed:", error?.message || error);
+    response.status(502).json({ error: "Refund request failed. Please try again." });
+  }
+});
+
+app.get("/api/payments/:id/refund-status", requireAuth, requireRole("admin"), async (request, response) => {
+  const db = getDb();
+  const transaction = await db.collection("transactions").findOne({
+    $or: [{ id: request.params.id }, { tranId: request.params.id }],
+  });
+  if (!transaction?.refundRefId) {
+    return response.status(404).json({ error: "No refund reference found for this transaction." });
+  }
+  const sslcz = getSslcz();
+  if (!sslcz) {
+    return response.status(503).json({ error: "Payment gateway is not configured." });
+  }
+  try {
+    const refundStatus = await sslcz.refundQuery({
+      refund_ref_id: transaction.refundRefId,
+    });
+    response.json({ refundStatus });
+  } catch (error) {
+    console.error("SSLCommerz refund query failed:", error?.message || error);
+    response.status(502).json({ error: "Could not query refund status." });
+  }
 });
 
 app.post("/api/bookings/:id/review", requireAuth, requireRole("customer"), async (request, response) => {

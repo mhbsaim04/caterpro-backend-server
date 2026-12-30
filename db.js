@@ -22,6 +22,24 @@ export async function connectToMongoDB() {
   await database.collection("bookings").createIndex({ catererEmail: 1 });
   await database.collection("bookings").createIndex({ status: 1 });
   await database.collection("notifications").createIndex({ recipientEmail: 1, createdAt: -1 });
+  await database.collection("transactions").createIndex({ tranId: 1 }, { unique: true });
+  await database.collection("transactions").createIndex({ bookingId: 1 });
+  await database.collection("transactions").createIndex({ status: 1 });
+  await database.collection("transactions").createIndex({ customerEmail: 1 });
+  await database.collection("transactions").createIndex({ catererEmail: 1 });
+  try {
+    // Hard guarantee: at most one successful payment per booking.
+    await database.collection("transactions").createIndex(
+      { bookingId: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { status: "Paid" },
+        name: "uniq_paid_transaction_per_booking",
+      }
+    );
+  } catch (error) {
+    console.warn("Could not create unique Paid-transaction index:", error.message);
+  }
 
   console.log("You successfully connected to MongoDB!");
   return database;
