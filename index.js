@@ -2,6 +2,7 @@ import "dotenv/config";
 
 import cors from "cors";
 import express from "express";
+import multer from "multer";
 import { ObjectId } from "mongodb";
 
 import { ensureConfiguredAdmins } from "./admins.js";
@@ -446,6 +447,69 @@ app.delete("/api/packages/:id", requireAuth, requireRole("manager", "admin"), as
 // --- AI Catering Assistant (streaming chat, Gemini on the backend) -----
 
 app.post("/api/ai/chat", requireAuth, handleAiChat);
+
+// --- Image uploads (ImgBB proxy — API key stays on the server) ----------
+
+const uploadImageFile = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith("image/")) cb(null, true);
+    else cb(Object.assign(new Error("Only image files are allowed."), { status: 400 }));
+  },
+}).single("image");
+
+app.post(
+  "/api/uploads/imgbb",
+  requireAuth,
+  requireRole("manager", "admin"),
+  (request, response, next) => {
+    uploadImageFile(request, response, (error) => {
+      if (error) {
+        return response
+          .status(error.status || 400)
+          .json({ error: error.message || "Image upload failed." });
+      }
+      next();
+    });
+  },
+  async (request, response) => {
+    const apiKey = process.env.IMGBB_API_KEY;
+    if (!apiKey) {
+      return response.status(503).json({ error: "Image upload is not configured." });
+    }
+    if (!request.file) {
+      return response.status(400).json({ error: "No image file was provided." });
+    }
+
+    try {
+      const form = new FormData();
+      form.append(
+        "image",
+        new Blob([request.file.buffer], { type: request.file.mimetype }),
+        request.file.originalname || "package-image"
+      );
+      const upstream = await fetch(
+        `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
+        { method: "POST", body: form }
+      );
+      const data = await upstream.json().catch(() => null);
+      if (!upstream.ok || !data?.success) {
+        return response.status(502).json({
+          error: data?.error?.message || "ImgBB upload failed. Please try again.",
+        });
+      }
+      response.status(201).json({
+        url: data.data.url,
+        displayUrl: data.data.display_url,
+        thumbUrl: data.data.thumb?.url ?? null,
+      });
+    } catch (error) {
+      console.error("ImgBB upload failed:", error?.message || error);
+      response.status(502).json({ error: "Could not reach the image host. Please try again." });
+    }
+  }
+);
 
 // --- Testimonials (customer reviews across all packages) ----------------
 
