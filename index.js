@@ -25,14 +25,45 @@ import {
   verifyAndSettle,
 } from "./payments.js";
 
-await connectToMongoDB();
-await ensureConfiguredAdmins();
-
 const app = express();
-const frontendOrigin = new URL(
-  process.env.FRONTEND_ORIGIN || process.env.BETTER_AUTH_URL
-).origin;
+
+function parseOrigin(value, fallback) {
+  try {
+    return new URL(value || fallback).origin;
+  } catch {
+    console.warn(`Ignoring invalid origin env value: ${value}`);
+    return new URL(fallback).origin;
+  }
+}
+
+const frontendOrigin = parseOrigin(
+  process.env.FRONTEND_ORIGIN || process.env.BETTER_AUTH_URL,
+  "http://localhost:3000"
+);
 const port = Number(process.env.PORT || 5000);
+
+// Lazy, cached DB bootstrap. On Vercel (serverless) the module must load
+// successfully even before any request arrives: connecting at import time
+// and letting it throw crashes the function (FUNCTION_INVOCATION_FAILED).
+// Instead, connect on first request and reuse the connection afterwards.
+let dbReadyPromise = null;
+function ensureDb() {
+  if (!dbReadyPromise) {
+    dbReadyPromise = (async () => {
+      await connectToMongoDB();
+      try {
+        await ensureConfiguredAdmins();
+      } catch (error) {
+        // Admin bootstrap must never take the API down.
+        console.error("Admin bootstrap failed (non-fatal):", error?.message || error);
+      }
+    })().catch((error) => {
+      dbReadyPromise = null; // allow the next request to retry
+      throw error;
+    });
+  }
+  return dbReadyPromise;
+}
 
 app.use(
   cors({
@@ -44,6 +75,16 @@ app.use(
 app.use(express.json({ limit: "64kb" }));
 // SSLCommerz posts callback callbacks as application/x-www-form-urlencoded.
 app.use(express.urlencoded({ extended: true, limit: "64kb" }));
+
+app.use(async (_request, response, next) => {
+  try {
+    await ensureDb();
+    next();
+  } catch (error) {
+    console.error("Database connection failed:", error?.message || error);
+    response.status(503).json({ error: "Database temporarily unavailable." });
+  }
+});
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1899,16 +1940,27 @@ app.use((error, _request, response, _next) => {
   response.status(500).json({ error: "Internal server error." });
 });
 
-const server = app.listen(port, () => {
-  console.log(`CaterPro backend listening on port ${port}`);
-});
-
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, async () => {
-    server.close();
-    await disconnectFromMongoDB();
-    process.exit(0);
+// Local/traditional hosting listens on a port; Vercel invokes the exported
+// app as a serverless function instead (VERCEL env var is set there).
+let server;
+if (!process.env.VERCEL) {
+  server = app.listen(port, () => {
+    console.log(`CaterPro backend listening on port ${port}`);
   });
+  // Warm the DB/admin bootstrap at boot locally (non-fatal if it fails;
+  // the first request retries via ensureDb middleware).
+  void ensureDb().catch((error) =>
+    console.error("Initial DB connection failed (will retry on first request):", error?.message || error)
+  );
+
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, async () => {
+      server.close();
+      await disconnectFromMongoDB();
+      process.exit(0);
+    });
+  }
 }
 
 export { app };
+export default app;
