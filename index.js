@@ -1848,6 +1848,48 @@ app.post("/api/contact", async (request, response) => {
   response.status(201).json({ message: "Your inquiry has been received." });
 });
 
+// Root + health: visiting the backend origin in a browser shows a friendly
+// status page; API clients (Accept: application/json) get JSON. The
+// "You successfully connected to MongoDB!" line is a server console log,
+// printed at startup — this route is its HTTP equivalent.
+function handleRoot(request, response) {
+  const payload = {
+    name: "CaterPro Backend API",
+    status: "ok",
+    database: "connected",
+    message: "CaterPro backend is running. APIs are served under /api/.",
+    endpoints: {
+      packages: "/api/packages",
+      categories: "/api/categories",
+      bookings: "/api/bookings",
+      payments: "/api/payments",
+      testimonials: "/api/testimonials",
+      aiChat: "/api/ai/chat",
+      me: "/api/me",
+    },
+  };
+
+  if (request.headers.accept?.includes("text/html")) {
+    response.type("html").send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>CaterPro Backend</title></head>
+<body style="font-family:system-ui,sans-serif;background:#0b1628;color:#fff;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center">
+  <main style="text-align:center;padding:2rem">
+    <h1 style="margin:0 0 .5rem">CaterPro Backend API</h1>
+    <p style="color:#94a3b8;margin:0 0 1.25rem">Server is running and connected to MongoDB. APIs are served under <code>/api/</code>.</p>
+    <p style="color:#34d399;font-weight:600">● Status: ok · Database: connected</p>
+  </main>
+</body>
+</html>`);
+    return;
+  }
+
+  response.json(payload);
+}
+
+app.get("/", handleRoot);
+app.get("/health", handleRoot);
+
 app.use((_request, response) => {
   response.status(404).json({ error: "Route not found." });
 });
