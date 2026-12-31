@@ -27,6 +27,27 @@ import {
 
 const app = express();
 
+// Vercel rewrite compatibility: if the request arrived rewritten to the
+// function file path, restore the real path before routing.
+app.use((request, response, next) => {
+  const candidates = [
+    request.headers["x-vercel-original-url"],
+    request.headers["x-forwarded-uri"],
+    request.originalUrl,
+    request.url,
+  ].filter((value) => typeof value === "string" && value.startsWith("/"));
+
+  for (const candidate of candidates) {
+    const pathOnly = candidate.split("?")[0];
+    if (pathOnly !== "/index.js" && pathOnly !== "/api/index.js") {
+      const query = candidate.includes("?") ? candidate.slice(candidate.indexOf("?")) : "";
+      request.url = pathOnly + query;
+      break;
+    }
+  }
+  next();
+});
+
 function parseOrigin(value, fallback) {
   try {
     return new URL(value || fallback).origin;
