@@ -7,7 +7,7 @@ export function frontendOrigin() {
 }
 
 export function backendBaseUrl() {
-  const base = process.env.BACKEND_URL || `http://localhost:${process.env.PORT || 5000}`;
+  const base = process.env.BACKEND_URL;
   return base.replace(/\/+$/, "");
 }
 

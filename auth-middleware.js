@@ -5,7 +5,7 @@ import { ObjectId } from "mongodb";
 import { auth } from "./auth.js";
 import { getDb } from "./db.js";
 
-const issuer = new URL(process.env.BETTER_AUTH_URL || "http://localhost:3000").origin;
+const issuer = new URL(process.env.BETTER_AUTH_URL).origin;
 const remoteJWKS = createRemoteJWKSet(new URL(`${issuer}/api/auth/jwks`));
 
 async function verifyBearerJwt(token) {

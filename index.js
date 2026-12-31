@@ -37,10 +37,13 @@ function parseOrigin(value, fallback) {
 }
 
 const frontendOrigin = parseOrigin(
-  process.env.FRONTEND_ORIGIN || process.env.BETTER_AUTH_URL,
-  "http://localhost:3000"
+  process.env.FRONTEND_ORIGIN || process.env.BETTER_AUTH_URL
 );
-const port = Number(process.env.PORT || 5000);
+const parsedPort = Number.parseInt(process.env.PORT, 10);
+const port =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort < 65536
+    ? parsedPort
+    : 5000;
 
 // Lazy, cached DB bootstrap. On Vercel (serverless) the module must load
 // successfully even before any request arrives: connecting at import time
@@ -885,9 +888,12 @@ app.post("/api/payments/initiate", requireAuth, requireRole("customer"), async (
 
 async function paymentFrontendRedirect(response, bookingId, outcome) {
   const origin = paymentFrontendOrigin();
-  const target = bookingId
-    ? `${origin}/bookings/${encodeURIComponent(bookingId)}?payment=${outcome}`
-    : `${origin}/dashboard/customer/bookings?payment=${outcome}`;
+  const target =
+    outcome === "success" && bookingId
+      ? `${origin}/payment/success?bookingId=${encodeURIComponent(bookingId)}`
+      : bookingId
+        ? `${origin}/bookings/${encodeURIComponent(bookingId)}?payment=${outcome}`
+        : `${origin}/dashboard/customer/bookings?payment=${outcome}`;
   response.redirect(target);
 }
 
