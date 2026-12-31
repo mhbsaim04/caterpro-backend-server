@@ -6,6 +6,7 @@ import { ObjectId } from "mongodb";
 
 import { ensureConfiguredAdmins } from "./admins.js";
 import { isConfiguredAdminEmail } from "./auth.js";
+import { handleAiChat } from "./ai.js";
 import { requireAuth, requireRole } from "./auth-middleware.js";
 import { connectToMongoDB, disconnectFromMongoDB, getDb } from "./db.js";
 import {
@@ -441,6 +442,10 @@ app.delete("/api/packages/:id", requireAuth, requireRole("manager", "admin"), as
   }
   response.json({ message: "Package deleted." });
 });
+
+// --- AI Catering Assistant (streaming chat, Gemini on the backend) -----
+
+app.post("/api/ai/chat", requireAuth, handleAiChat);
 
 // --- Testimonials (customer reviews across all packages) ----------------
 

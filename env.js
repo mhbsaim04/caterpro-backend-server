@@ -12,3 +12,7 @@ const getGeminiKey = () =>{
     }
     return values;
 }
+
+export const evn = {
+    mongo_user: process.env.MONGODB_DB_NAME
+}
